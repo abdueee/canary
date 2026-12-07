@@ -39,17 +39,7 @@ On the technical side, we aimed to implement the project as a Next.js full-stack
 
 Canary uses the **Next.js full-stack** approach (Next.js 16 with the App Router, React 19 and TypeScript). The frontend and the server logic live in one codebase.
 
-```
-Browser (React)                Next.js server                          Storage
-─────────────────              ──────────────────────────              ─────────────────────
-Server Components  ─────────▶  Prisma queries (read pages)   ───────▶  PostgreSQL
-Forms / buttons    ─────────▶  Server Actions (mutations)    ───────▶  (records, profiles,
-fetch (upload)     ─────────▶  Route Handler: upload         ───┬───▶   runs, alerts, users)
-<a> (download)     ─────────▶  Route Handler: download       ───┼───▶  DigitalOcean Spaces
-EventSource        ◀─────────  Route Handlers: SSE streams       │      (raw CSV files)
-                               Check engine (after upload)  ─────┘
-                               Postgres LISTEN/NOTIFY for events
-```
+![Architecture Diagram](screenshots/arch_diagram.png)
 
 - **Server Components** read data directly with Prisma (dashboard, dataset, checks, run and alerts pages), so most pages need no separate API.
 - **Server Actions** handle form mutations: creating, editing and deleting datasets, adding, disabling and deleting checks, acknowledging and resolving alerts, and changing user roles.
@@ -324,6 +314,12 @@ npm run profile:csv -- path/to/file.csv   # prints how Canary reads and profiles
 ## Deployment Information
 
 Canary is not deployed to a public URL. It runs locally as described in the Development Guide, with PostgreSQL in Docker and uploaded files stored in a DigitalOcean Spaces bucket in the `tor1` region.
+
+## Video Demo
+
+The demo video shows the main user flow, the key features and the technical highlights of Canary.
+
+Video URL: https://www.youtube.com/watch?v=zrW6D5ZhXrg
 
 ## AI Assistance & Verification (Summary)
 
