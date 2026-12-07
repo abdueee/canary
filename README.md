@@ -13,11 +13,13 @@ Data quality monitoring for recurring CSV datasets. ECE1724 course project.
 
 Many teams depend on files that arrive on a schedule: a weekly claims export from an insurance system, a daily settlement file from a payment processor, a monthly vendor list from procurement. These files feed reports, dashboards and payments, so a bad file causes real problems. The trouble is that a bad file rarely looks bad. A column gets renamed, IDs start repeating, a third of the emails go missing, or amounts arrive as text like `$1,234.50`. The file still opens and still uploads, and the problem is only discovered weeks later when a report is wrong or a payment fails.
 
-Large data platforms include data quality tooling, but it usually expects a data warehouse, a pipeline framework and an engineer to configure it. Small operations and analytics teams that work directly with CSV files have nothing between "open it in Excel and hope" and a full data engineering stack.
+We chose this problem because we both work with data professionally and have seen upstream changes silently break pipelines and ML feature stores. Bad data is cheapest to fix the moment it arrives, before anyone builds on it.
+
+Existing tools don't fit small teams: Great Expectations needs checks written in Python, and platforms such as Monte Carlo and Soda Cloud assume an enterprise data warehouse and enterprise pricing. Teams that work directly with CSV files have nothing between "open it in Excel and hope" and a full data engineering stack.
 
 We built Canary to fill that gap. A user creates a dataset for each recurring file, describes what "good" looks like with a handful of checks (required columns, allowed values, ranges, missing values, uniqueness and row count), and uploads each new version as it arrives. Canary checks it immediately, shows exactly which rows broke which rule, raises an alert, and tracks how the data changes over time.
 
-The project was also a way for us to apply the course material to a realistic workflow: a full-stack Next.js application with a relational database, cloud object storage for the files, role-based access, background processing and real-time updates.
+The project was also a way for us to apply the course material to a realistic workflow: a full-stack Next.js application with a relational database, cloud object storage for the files, role-based access, server-side file processing and real-time updates.
 
 ## Objectives
 
@@ -31,7 +33,13 @@ Our objective was to build a working data quality monitor that a small team coul
 - receive an alert when a run fails, and acknowledge or resolve it
 - see the health of every dataset at a glance, and how row counts and missing values change across versions
 
-On the technical side, we aimed to implement the project as a Next.js full-stack application in TypeScript, use PostgreSQL through Prisma for all application data, store the uploaded files in DigitalOcean Spaces, and implement three advanced features: authentication with role-based access control, background processing of check runs, and real-time updates with Server-Sent Events.
+On the technical side, we aimed to build it as a Next.js full-stack application in TypeScript, keep all application data in PostgreSQL through Prisma, store the uploaded files in DigitalOcean Spaces, and implement three of the course's advanced features:
+
+1. **Authentication and authorization:** Better Auth accounts with two roles, enforced on the server.
+2. **File handling and processing:** parsing, profiling and validating every uploaded CSV, and extracting the rows that fail.
+3. **Real-time functionality:** check results and alerts that appear without a page refresh, over Server-Sent Events.
+
+Because the course values depth over breadth, we kept to one workflow (upload, check, alert) and focused on making it dependable: clear errors for bad files, safe handling of concurrent uploads and server restarts, and permissions enforced on the server.
 
 ## Technical Stack and Architecture
 
@@ -50,7 +58,6 @@ Canary uses the **Next.js full-stack** approach (Next.js 16 with the App Router,
 - **React 19 and TypeScript**, with Server and Client Components
 - **Tailwind CSS 4** and **shadcn/ui** components (Base UI primitives) for buttons, cards, badges, tables and form fields
 - **TanStack Table** for the sortable versions table and **Recharts** for the trend charts
-- Responsive layouts: tables switch to stacked cards on phones, and the top bar collapses into a menu
 
 ### Database: PostgreSQL with Prisma
 
@@ -74,15 +81,23 @@ Uploaded CSV files are stored in a private DigitalOcean Spaces bucket through th
 
 ### Authentication: Better Auth
 
-Authentication uses **Better Auth** with email and password and its Prisma adapter, so users, sessions and password hashes are stored in PostgreSQL. A `role` field (`admin` or `viewer`) is added to the user and cannot be set by the client.
+Authentication uses **Better Auth** with email and password and its Prisma adapter, so users, sessions and password hashes are stored in PostgreSQL. A `role` field (`admin` or `viewer`) is added to the user and cannot be set by the client. Sessions are checked against the database on every request, so role changes apply immediately.
 
 ### Other key technologies
 
-- **Server-Sent Events** and **PostgreSQL LISTEN/NOTIFY** for real-time updates
+- **Server-Sent Events** and **PostgreSQL LISTEN/NOTIFY** (through the `pg` client) for real-time updates
 - **Papa Parse** for CSV parsing
 - **Vitest** for unit tests
 - **Docker Compose** for the local PostgreSQL database
 - **ESLint** and TypeScript type checking
+
+### Key design decisions
+
+- **Checks run inside the Next.js server, not a separate worker.** We planned a pg-boss worker, but with files capped at 20 MB a run is short, so it starts with `after()` once the upload responds. That removed a second process and a queue. The tradeoff is that a restart can cut a run off, so `src/instrumentation.ts` re-runs unfinished runs on startup.
+- **Server-Sent Events rather than WebSockets.** Updates only flow from the server to the browser, and SSE works over plain HTTP with automatic reconnection.
+- **PostgreSQL LISTEN/NOTIFY rather than a message broker.** The data already lives in Postgres, so it carries the events too and no Redis is needed.
+- **Uploads use a Route Handler, not a Server Action,** to avoid the Server Action body size limit and return HTTP status codes (400, 401, 404, 409, 413).
+- **Profiles are stored as JSON on each version** rather than in a metrics table. The trend charts and check form read them, validated by the shared Zod schemas.
 
 ## Features
 
@@ -90,21 +105,29 @@ Authentication uses **Better Auth** with email and password and its Prisma adapt
 
 | Feature | What it does | Requirement it covers |
 |---|---|---|
-| **Dashboard** | One card per dataset with its health, last upload and active alerts, and filters to show only healthy, failing or other datasets. Health is derived from each dataset's latest run, never stored. | Frontend, PostgreSQL reads |
-| **Datasets** | Admins create, edit and delete datasets. Deleting a dataset also removes its files from Spaces. | Server Actions, PostgreSQL CRUD |
-| **Upload a new version** | Drag and drop or choose a CSV (up to 20 MB). The file is validated, duplicate files are rejected using a SHA-256 hash, the file is stored in Spaces, and the version and its queued run are saved in one transaction. | Cloud storage, Route Handler, transactions |
-| **Profiling** | Each file is parsed and profiled: row count and, per column, inferred type, percentage empty, distinct values, min and max, and value counts for columns with few distinct values. | Server logic, JSON in PostgreSQL |
-| **Checks** | Six check types: required columns (with types), row count (fixed range or relative to recent versions), missing values, allowed values, number range and unique values. Admins add them through a form with a column picker and hints from the latest file, and can disable or delete them. | Frontend forms, Server Actions |
-| **Run results** | For each run: the status of every check, a plain message, failing row counts, expected and actual values, and up to 20 sample rows with the failing column highlighted. | Frontend and backend integration |
-| **Alerts** | A failed run opens an alert. Admins acknowledge it while investigating and resolve it when fixed. Alerts can be filtered by status and dataset. | PostgreSQL updates, roles |
-| **Trends and history** | Row count per version (coloured by run result), missing values per column across versions, and a sortable table of every version with its run status and a download link. | Frontend, PostgreSQL relationships |
-| **Downloads** | Any version's original file can be downloaded through a presigned Spaces URL. | Cloud storage retrieval |
+| **Dashboard** | One card per dataset with its health, last upload and active alerts, and filters to show only healthy, failing or other datasets. Health is derived from each dataset's latest run, never stored. | Server Components reading PostgreSQL |
+| **Datasets** | Admins create, edit and delete datasets. Deleting a dataset also removes its files from Spaces. | Server Actions, PostgreSQL, cloud storage |
+| **Upload a new version** | Drag and drop or choose a CSV (up to 20 MB). The file is validated, duplicate files are rejected using a SHA-256 hash, the file is stored in Spaces, and the version and its queued run are saved in one transaction. | Cloud storage upload, Route Handler, transactions |
+| **Checks** | Six check types: required columns (with types), row count (fixed range or relative to recent versions), missing values, allowed values, number range and unique values. Admins add them through a form with a column picker and hints from the latest file, and can disable or delete them. | shadcn/ui forms, Server Actions, shared Zod validation |
+| **Run results** | For each run: the status of every check, a plain message, failing row counts, expected and actual values, and up to 20 sample rows with the failing column highlighted. | Frontend–backend data flow |
+| **Alerts** | A failed run opens an alert. Admins acknowledge it while investigating and resolve it when fixed. Alerts can be filtered by status and dataset. | Server Actions, role checks |
+| **Trends and history** | Row count per version (coloured by run result), missing values per column across versions, and a sortable table of every version with its run status and a download link. | Recharts, TanStack Table, PostgreSQL relations |
+| **Downloads** | Any version's original file can be downloaded through a presigned Spaces URL. | Cloud storage download, linked to a database record |
+| **Responsive layout** | Tables become stacked cards on phones, and the top bar collapses into a menu. | Responsive design, Tailwind CSS |
 
 ### Advanced features
 
 **1. Authentication and role-based access control.** Users sign up and sign in with Better Auth, and every new account starts as a viewer. Admins promote users on the Users page. Every Server Component, Server Action and Route Handler checks the session and role on the server (`requireUser`, `requireRole` and `getCurrentUser` in `src/lib/authz.ts`), so hiding a button is only a convenience. A viewer who calls an admin action directly is refused. The last admin cannot be demoted, which is checked inside a serializable transaction so two admins demoting each other at the same moment cannot both succeed.
 
-**2. Background processing of check runs.** Checking a large file should not keep the upload request waiting. The upload route saves the version and a run with status `QUEUED`, responds immediately, and then starts the run with Next.js `after()`. The run moves from `QUEUED` to `RUNNING` to `PASSED`, `FAILED` or `ERROR`. It downloads the file once, profiles it and evaluates every enabled check. Runs are safe to repeat (results are upserted and there is one alert per run), and when the server starts, `src/instrumentation.ts` resumes any run that was left queued or running, so a restart never leaves a run stuck.
+**2. File handling and processing.** Every upload goes through a pipeline (`src/lib/csv.ts` and `src/lib/checks/`) that runs in the background after the upload responds:
+
+- **Parsing.** UTF-8 with a header row (a byte-order mark is stripped). An unusable file gets a specific reason instead of a crash: empty, invalid UTF-8, blank or duplicate column names, an unclosed quote, or a row longer than the header.
+- **Profiling.** Per column: an inferred type (integer, number, boolean, date or string, when at least 95% of non-missing values parse as it), percentage missing, distinct count, minimum and maximum, and value counts for columns with 20 or fewer distinct values. The profile is saved on the version.
+- **Validation.** The six check types are pure functions. A column check is skipped, not failed, when its column is missing, so a renamed column appears as one failure. A check that throws is recorded as an error and the others still run.
+- **Failing rows.** Each failed check keeps up to 20 sample rows with their row numbers, shown with the failing column highlighted.
+- **Run lifecycle.** `QUEUED` → `RUNNING` → `PASSED`, `FAILED` or `ERROR`. An unreadable file ends as `ERROR` with the reason. Results are upserted and there is one alert per run, so a resumed run never duplicates anything.
+
+The parser, profiler, type inference and every check type are covered by 168 Vitest tests, and `fixtures/edge-cases/` holds deliberately broken files for manual testing.
 
 **3. Real-time updates with Server-Sent Events.** When a run starts, a check finishes or an alert changes, the server publishes a small event with `pg_notify`. One shared `LISTEN` connection per server process receives it and forwards it to the open SSE streams (`/api/runs/[runId]/events` and `/api/events`). On the run page, each check's result appears as soon as it finishes. Everywhere else, the dashboard, dataset pages and the Alerts badge refresh without a page reload. The top bar also shows a red badge with the number of alerts raised since the user last opened the Alerts tab. Events carry IDs only, and the page re-reads the data from PostgreSQL, so it never shows anything that is not saved.
 
@@ -190,11 +213,7 @@ The screenshots below were taken with the sample datasets loaded.
 
 ![Users](screenshots/09-users.png)
 
-## Development Guide
-
-These steps set up, run and verify Canary locally.
-
-### Environment setup and configuration
+## Development
 
 Requires Node 20+ and Docker Desktop.
 
@@ -205,21 +224,6 @@ npm install              # also generates the Prisma client
 npm run db:migrate       # create/update tables
 npm run dev              # http://localhost:3000
 ```
-
-`.env` holds all configuration. Never commit it.
-
-| Variable | Value |
-|---|---|
-| `DATABASE_URL` | `postgresql://canary:canary@localhost:5433/canary` (matches `docker-compose.yml`) |
-| `BETTER_AUTH_SECRET` | 32 or more random characters (see below) |
-| `BETTER_AUTH_URL` | `http://localhost:3000` |
-| `SPACES_ENDPOINT`, `SPACES_REGION` | `https://tor1.digitaloceanspaces.com`, `tor1` |
-| `SPACES_BUCKET`, `SPACES_KEY`, `SPACES_SECRET` | Your Spaces bucket and access key (see Cloud storage configuration) |
-| `SEED_ADMIN_EMAIL` | The email to promote to the first admin |
-
-### Database initialization
-
-PostgreSQL 16 runs in Docker. `docker compose up -d` starts it on port 5433, and `npm run db:migrate` applies the Prisma migrations to create every table. To check the result, `npm run db:studio` opens Prisma Studio in the browser. The first admin account is created with the seed script, as described next.
 
 ### Authentication and the first admin
 
@@ -264,9 +268,7 @@ npm run demo:checks                        # run the check engine end to end on 
 
 Postgres runs on port **5433** so it doesn't clash with a locally installed Postgres on 5432.
 
-### Cloud storage configuration
-
-Cloud storage uses DigitalOcean Spaces.
+### Cloud storage (DigitalOcean Spaces)
 
 Uploaded CSVs are stored in a Spaces bucket. Uploading and downloading need these values in `.env`; the rest of the app runs without them.
 
@@ -274,11 +276,7 @@ Uploaded CSVs are stored in a Spaces bucket. Uploading and downloading need thes
 2. Create an access key under Spaces Object Storage → Access Keys (read/write on that bucket).
 3. Fill in `SPACES_ENDPOINT`, `SPACES_REGION`, `SPACES_BUCKET`, `SPACES_KEY` (the `DO…` access key ID) and `SPACES_SECRET`.
 
-### Local development and testing
-
-With the steps above done, `npm run dev` serves the app at http://localhost:3000. The sample data below gives every page something to show, and the checks that follow verify the key features and workflows.
-
-#### Sample data
+### Sample data
 
 `fixtures/samples/` contains four datasets with four files each. Load them all at once:
 
@@ -289,7 +287,7 @@ npm run samples:load -- --replace   # deletes and reloads them
 
 The loader creates each dataset, uploads the first file to Spaces, adds the checks listed in `fixtures/samples/README.md`, then uploads the remaining files in order, running the real check engine on each. The dashboard ends with two healthy datasets (Store Inventory, Sensor Readings) and two failing ones (Customer Signups, Delivery Orders). `fixtures/samples/sensors/sensors_2026-11-25_BAD.csv` is an extra file for showing a healthy dataset turn into a failing one. More test files are in `fixtures/claims`, `fixtures/payments`, `fixtures/contacts` and `fixtures/edge-cases` (empty files, duplicate headers, wrong encoding and other unreadable files).
 
-#### Testing and verification
+### Testing and verification
 
 **Automated checks:**
 
