@@ -331,6 +331,8 @@ The second use was understanding technologies and exploring implementation appro
 
 The third use involved creating sample CSV files containing specific data quality issues, such as missing values, duplicate IDs, and invalid column values. We reviewed and modified the generated files before integrating them into the project.
 
+The fourth use involved source code management and team collaboration. We used AI assistance to understand Git commands and workflows for managing our codebase, tracking changes, committing updates and pushing our work to the shared GitHub repository.
+
 **A representative mistake**
 
 AI suggestions were not always suitable for our application's requirements. For example, when exploring how to handle user permissions, AI suggested simplifying the role-based access control system by applying the same permissions to all authenticated users. However, this approach would not have met our requirements because administrators and regular users needed different levels of access. We compared the suggestion against our RBAC requirements and decided to maintain separate permissions for each role. This helped us recognize that AI recommendations needed to be evaluated against the application's actual functionality before being used. A more detailed example is documented in ai-session.md.
