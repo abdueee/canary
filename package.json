@@ -12,6 +12,7 @@
     "test:watch": "vitest",
     "profile:csv": "tsx scripts/profile-csv.ts",
     "demo:checks": "tsx --conditions=react-server --env-file=.env scripts/demo-checks.ts",
+    "samples:load": "tsx --conditions=react-server --env-file=.env scripts/load-samples.ts",
     "postinstall": "prisma generate",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
